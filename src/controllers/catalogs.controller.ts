@@ -1,0 +1,364 @@
+import { Request, Response } from 'express';
+import { v4 as uuidv4 } from 'uuid';
+import { db } from '../config/firebase';
+import { JwtPayload } from '../middleware/auth';
+
+type AuthRequest = Request & { user: JwtPayload };
+
+const COLLECTION = 'catalogs';
+
+interface Item {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  categoryId: string | null;
+  images: string[];
+  available: boolean;
+  sizes: string[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+function normalizeItem(raw: Record<string, unknown>): Item {
+  const updatedAt = (raw.updatedAt ?? raw.actualizadoEn) as string | undefined;
+  return {
+    id: (raw.id as string) ?? '',
+    name: (raw.name ?? raw.nombre) as string ?? '',
+    description: (raw.description ?? raw.descripcion) as string ?? '',
+    price: Number(raw.price ?? raw.precio ?? 0),
+    categoryId: (raw.categoryId ?? raw.categoriaId ?? raw.category ?? null) as string | null,
+    images: Array.isArray(raw.images)
+      ? (raw.images as string[])
+      : raw.imagen
+        ? [raw.imagen as string]
+        : [],
+    available: Boolean(raw.available ?? raw.disponible ?? true),
+    sizes: Array.isArray(raw.sizes)
+      ? (raw.sizes as string[])
+      : Array.isArray(raw.tallas)
+        ? (raw.tallas as string[])
+        : [],
+    createdAt: (raw.createdAt ?? raw.creadoEn) as string ?? new Date().toISOString(),
+    ...(updatedAt !== undefined ? { updatedAt } : {}),
+  };
+}
+
+// ─── Helpers ───────────────────────────────────────────────────────────────
+
+function generateSlug(title: string, id: string): string {
+  const base = title
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')  // strip diacritics
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')     // remove non-alphanumeric
+    .trim()
+    .replace(/\s+/g, '-');            // spaces → hyphens
+  return `${base}-${id.slice(0, 6)}`;
+}
+
+function defaultTheme() {
+  return {
+    bgType: 'gradient',
+    bgValue: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+    primaryColor: '#764ba2',
+    secondaryColor: '#667eea',
+    fontFamily: 'Inter, sans-serif',
+    borderRadius: 'md',
+  };
+}
+
+function defaultCategories(type: string): string[] {
+  if (type === 'products') return ['General', 'Destacados', 'Novedades', 'Ofertas'];
+  return ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
+}
+
+// ─── Controllers ───────────────────────────────────────────────────────────
+
+export async function listCatalogs(req: Request, res: Response): Promise<void> {
+  try {
+    const { uid } = (req as AuthRequest).user;
+    const snapshot = await db.collection(COLLECTION).where('userId', '==', uid).get();
+    const catalogs = snapshot.docs.map(doc => doc.data());
+    res.json(catalogs);
+  } catch (err) {
+    console.error('listCatalogs error:', err);
+    res.status(500).json({ error: 'Error al obtener catálogos' });
+  }
+}
+
+export async function createCatalog(req: Request, res: Response): Promise<void> {
+  try {
+    const { type, title } = req.body as { type?: string; title?: string };
+
+    if (!type || !title) {
+      res.status(400).json({ error: 'type and title are required' });
+      return;
+    }
+    if (type !== 'restaurant' && type !== 'products') {
+      res.status(400).json({ error: 'type must be "restaurant" or "products"' });
+      return;
+    }
+
+    const id = uuidv4();
+    const now = new Date().toISOString();
+
+    const { uid } = (req as AuthRequest).user;
+
+    const catalog = {
+      id,
+      userId: uid,
+      slug: generateSlug(title, id),
+      type,
+      title,
+      description: '',
+      logo: null,
+      theme: defaultTheme(),
+      items: [],
+      categories: defaultCategories(type),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await db.collection(COLLECTION).doc(id).set(catalog);
+    res.status(201).json(catalog);
+  } catch (err) {
+    console.error('createCatalog error:', err);
+    res.status(500).json({ error: 'Error al crear catálogo' });
+  }
+}
+
+export async function getCatalogById(req: Request, res: Response): Promise<void> {
+  try {
+    const { id } = req.params;
+    const doc = await db.collection(COLLECTION).doc(id).get();
+
+    if (!doc.exists) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+    const data = doc.data() as Record<string, unknown>;
+    if (Array.isArray(data.items)) {
+      data.items = (data.items as Record<string, unknown>[]).map(normalizeItem);
+    }
+    res.json(data);
+  } catch (err) {
+    console.error('getCatalogById error:', err);
+    res.status(500).json({ error: 'Error al obtener catálogo' });
+  }
+}
+
+export async function getCatalogBySlug(req: Request, res: Response): Promise<void> {
+  try {
+    const { slug } = req.params;
+    const snapshot = await db.collection(COLLECTION).where('slug', '==', slug).limit(1).get();
+
+    if (snapshot.empty) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+    const data = snapshot.docs[0].data() as Record<string, unknown>;
+    if (Array.isArray(data.items)) {
+      data.items = (data.items as Record<string, unknown>[]).map(normalizeItem);
+    }
+    res.json(data);
+  } catch (err) {
+    console.error('getCatalogBySlug error:', err);
+    res.status(500).json({ error: 'Error al obtener catálogo' });
+  }
+}
+
+export async function updateCatalog(req: Request, res: Response): Promise<void> {
+  try {
+    const { id } = req.params;
+    const docRef = db.collection(COLLECTION).doc(id);
+    const doc = await docRef.get();
+
+    if (!doc.exists) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+
+    // Only allow updating safe fields — never id, slug, type, createdAt
+    const { title, description, theme, items, categories, logo, instagram, facebook, tiktok, updatedAt } = req.body as Record<string, unknown>;
+    const updates: Record<string, unknown> = {};
+
+    if (title !== undefined) updates.title = title;
+    if (description !== undefined) updates.description = description;
+    if (theme !== undefined) updates.theme = theme;
+    if (items !== undefined) updates.items = items;
+    if (categories !== undefined) updates.categories = categories;
+    if (logo !== undefined) updates.logo = logo;
+    if (instagram !== undefined) updates.instagram = instagram;
+    if (facebook !== undefined) updates.facebook = facebook;
+    if (tiktok !== undefined) updates.tiktok = tiktok;
+    updates.updatedAt = updatedAt ?? new Date().toISOString();
+
+    await docRef.update(updates);
+    const updated = await docRef.get();
+    res.json(updated.data());
+  } catch (err) {
+    console.error('updateCatalog error:', err);
+    res.status(500).json({ error: 'Error al actualizar catálogo' });
+  }
+}
+
+export async function deleteCatalog(req: Request, res: Response): Promise<void> {
+  try {
+    const { id } = req.params;
+    const doc = await db.collection(COLLECTION).doc(id).get();
+
+    if (!doc.exists) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+
+    await db.collection(COLLECTION).doc(id).delete();
+    res.status(204).send();
+  } catch (err) {
+    console.error('deleteCatalog error:', err);
+    res.status(500).json({ error: 'Error al eliminar catálogo' });
+  }
+}
+
+// ─── Items ─────────────────────────────────────────────────────────────────
+
+export async function addItem(req: Request, res: Response): Promise<void> {
+  try {
+    const { id } = req.params;
+    const docRef = db.collection(COLLECTION).doc(id);
+    const doc = await docRef.get();
+
+    if (!doc.exists) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+
+    const { name, description, price, categoryId, images, available, sizes } =
+      req.body as Partial<Item>;
+
+    if (!name || price === undefined) {
+      res.status(400).json({ error: 'name and price are required' });
+      return;
+    }
+
+    if (sizes !== undefined && !Array.isArray(sizes)) {
+      res.status(400).json({ error: 'sizes must be an array of strings' });
+      return;
+    }
+
+    if (images !== undefined && !Array.isArray(images)) {
+      res.status(400).json({ error: 'images must be an array of strings' });
+      return;
+    }
+
+    const nuevoItem: Item = {
+      id: uuidv4(),
+      name,
+      description: description ?? '',
+      price: Number(price),
+      categoryId: categoryId ?? null,
+      images: images ?? [],
+      available: available !== undefined ? Boolean(available) : true,
+      sizes: sizes ?? [],
+      createdAt: new Date().toISOString(),
+    };
+
+    const data = doc.data() as Record<string, unknown>;
+    const items: Item[] = Array.isArray(data.items)
+      ? (data.items as Record<string, unknown>[]).map(normalizeItem)
+      : [];
+    items.push(nuevoItem);
+
+    await docRef.update({ items, updatedAt: new Date().toISOString() });
+    res.status(201).json(nuevoItem);
+  } catch (err) {
+    console.error('addItem error:', err);
+    res.status(500).json({ error: 'Error al agregar item' });
+  }
+}
+
+export async function updateItem(req: Request, res: Response): Promise<void> {
+  try {
+    const { id, itemId } = req.params;
+    const docRef = db.collection(COLLECTION).doc(id);
+    const doc = await docRef.get();
+
+    if (!doc.exists) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+
+    const data = doc.data() as Record<string, unknown>;
+    const items: Item[] = Array.isArray(data.items)
+      ? (data.items as Record<string, unknown>[]).map(normalizeItem)
+      : [];
+    const index = items.findIndex((item) => item.id === itemId);
+
+    if (index === -1) {
+      res.status(404).json({ error: 'Item not found' });
+      return;
+    }
+
+    const campos = req.body as Partial<Item>;
+
+    if (campos.sizes !== undefined && !Array.isArray(campos.sizes)) {
+      res.status(400).json({ error: 'sizes must be an array of strings' });
+      return;
+    }
+
+    if (campos.images !== undefined && !Array.isArray(campos.images)) {
+      res.status(400).json({ error: 'images must be an array of strings' });
+      return;
+    }
+
+    items[index] = {
+      ...items[index],
+      ...campos,
+      id: itemId,
+      price: campos.price !== undefined ? Number(campos.price) : items[index].price,
+      available: campos.available !== undefined ? Boolean(campos.available) : items[index].available,
+      sizes: campos.sizes !== undefined ? campos.sizes : items[index].sizes,
+      images: campos.images !== undefined ? campos.images : items[index].images,
+      updatedAt: new Date().toISOString(),
+    };
+
+    await docRef.update({ items, updatedAt: new Date().toISOString() });
+    res.json(items[index]);
+  } catch (err) {
+    console.error('updateItem error:', err);
+    res.status(500).json({ error: 'Error al actualizar item' });
+  }
+}
+
+export async function removeItem(req: Request, res: Response): Promise<void> {
+  try {
+    const { id, itemId } = req.params;
+    const docRef = db.collection(COLLECTION).doc(id);
+    const doc = await docRef.get();
+
+    if (!doc.exists) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+
+    const data = doc.data() as Record<string, unknown>;
+    const items: Item[] = Array.isArray(data.items)
+      ? (data.items as Record<string, unknown>[]).map(normalizeItem)
+      : [];
+    const index = items.findIndex((item) => item.id === itemId);
+
+    if (index === -1) {
+      res.status(404).json({ error: 'Item not found' });
+      return;
+    }
+
+    items.splice(index, 1);
+
+    await docRef.update({ items, updatedAt: new Date().toISOString() });
+    res.status(204).send();
+  } catch (err) {
+    console.error('removeItem error:', err);
+    res.status(500).json({ error: 'Error al eliminar item' });
+  }
+}
