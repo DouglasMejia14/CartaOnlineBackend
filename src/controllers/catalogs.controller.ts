@@ -16,6 +16,7 @@ interface Item {
   images: string[];
   available: boolean;
   sizes: string[];
+  brand: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -39,6 +40,7 @@ function normalizeItem(raw: Record<string, unknown>): Item {
       : Array.isArray(raw.tallas)
         ? (raw.tallas as string[])
         : [],
+    brand: (raw.brand ?? raw.marca ?? '') as string,
     createdAt: (raw.createdAt ?? raw.creadoEn) as string ?? new Date().toISOString(),
     ...(updatedAt !== undefined ? { updatedAt } : {}),
   };
@@ -234,7 +236,7 @@ export async function addItem(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const { name, description, price, categoryId, images, available, sizes } =
+    const { name, description, price, categoryId, images, available, sizes, brand } =
       req.body as Partial<Item>;
 
     if (!name || price === undefined) {
@@ -261,6 +263,7 @@ export async function addItem(req: Request, res: Response): Promise<void> {
       images: images ?? [],
       available: available !== undefined ? Boolean(available) : true,
       sizes: sizes ?? [],
+      brand: brand ?? '',
       createdAt: new Date().toISOString(),
     };
 
@@ -320,6 +323,7 @@ export async function updateItem(req: Request, res: Response): Promise<void> {
       available: campos.available !== undefined ? Boolean(campos.available) : items[index].available,
       sizes: campos.sizes !== undefined ? campos.sizes : items[index].sizes,
       images: campos.images !== undefined ? campos.images : items[index].images,
+      brand: campos.brand !== undefined ? campos.brand : items[index].brand,
       updatedAt: new Date().toISOString(),
     };
 

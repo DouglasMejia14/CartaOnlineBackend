@@ -31,6 +31,7 @@ function normalizeItem(raw) {
             : Array.isArray(raw.tallas)
                 ? raw.tallas
                 : [],
+        brand: (raw.brand ?? raw.marca ?? ''),
         createdAt: (raw.createdAt ?? raw.creadoEn) ?? new Date().toISOString(),
         ...(updatedAt !== undefined ? { updatedAt } : {}),
     };
@@ -214,7 +215,7 @@ async function addItem(req, res) {
             res.status(404).json({ error: 'Catalog not found' });
             return;
         }
-        const { name, description, price, categoryId, images, available, sizes } = req.body;
+        const { name, description, price, categoryId, images, available, sizes, brand } = req.body;
         if (!name || price === undefined) {
             res.status(400).json({ error: 'name and price are required' });
             return;
@@ -236,6 +237,7 @@ async function addItem(req, res) {
             images: images ?? [],
             available: available !== undefined ? Boolean(available) : true,
             sizes: sizes ?? [],
+            brand: brand ?? '',
             createdAt: new Date().toISOString(),
         };
         const data = doc.data();
@@ -286,6 +288,7 @@ async function updateItem(req, res) {
             available: campos.available !== undefined ? Boolean(campos.available) : items[index].available,
             sizes: campos.sizes !== undefined ? campos.sizes : items[index].sizes,
             images: campos.images !== undefined ? campos.images : items[index].images,
+            brand: campos.brand !== undefined ? campos.brand : items[index].brand,
             updatedAt: new Date().toISOString(),
         };
         await docRef.update({ items, updatedAt: new Date().toISOString() });
