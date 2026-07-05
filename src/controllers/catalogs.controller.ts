@@ -7,12 +7,24 @@ type AuthRequest = Request & { user: JwtPayload };
 
 const COLLECTION = 'catalogs';
 
+interface Subcategory {
+  id: string;
+  name: string;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  subcategories: Subcategory[];
+}
+
 interface Item {
   id: string;
   name: string;
   description: string;
   price: number;
   categoryId: string | null;
+  subcategoryId: string | null;
   images: string[];
   available: boolean;
   sizes: string[];
@@ -29,6 +41,7 @@ function normalizeItem(raw: Record<string, unknown>): Item {
     description: (raw.description ?? raw.descripcion) as string ?? '',
     price: Number(raw.price ?? raw.precio ?? 0),
     categoryId: (raw.categoryId ?? raw.categoriaId ?? raw.category ?? null) as string | null,
+    subcategoryId: (raw.subcategoryId ?? null) as string | null,
     images: Array.isArray(raw.images)
       ? (raw.images as string[])
       : raw.imagen
@@ -70,9 +83,11 @@ function defaultTheme() {
   };
 }
 
-function defaultCategories(type: string): string[] {
-  if (type === 'products') return ['General', 'Destacados', 'Novedades', 'Ofertas'];
-  return ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
+function defaultCategories(type: string): Category[] {
+  const names = type === 'products'
+    ? ['General', 'Destacados', 'Novedades', 'Ofertas']
+    : ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
+  return names.map(name => ({ id: uuidv4(), name, subcategories: [] }));
 }
 
 // ─── Controllers ───────────────────────────────────────────────────────────
@@ -236,7 +251,7 @@ export async function addItem(req: Request, res: Response): Promise<void> {
       return;
     }
 
-    const { name, description, price, categoryId, images, available, sizes, brand } =
+    const { name, description, price, categoryId, subcategoryId, images, available, sizes, brand } =
       req.body as Partial<Item>;
 
     if (!name || price === undefined) {
@@ -260,6 +275,7 @@ export async function addItem(req: Request, res: Response): Promise<void> {
       description: description ?? '',
       price: Number(price),
       categoryId: categoryId ?? null,
+      subcategoryId: subcategoryId ?? null,
       images: images ?? [],
       available: available !== undefined ? Boolean(available) : true,
       sizes: sizes ?? [],
@@ -324,6 +340,7 @@ export async function updateItem(req: Request, res: Response): Promise<void> {
       sizes: campos.sizes !== undefined ? campos.sizes : items[index].sizes,
       images: campos.images !== undefined ? campos.images : items[index].images,
       brand: campos.brand !== undefined ? campos.brand : items[index].brand,
+      subcategoryId: campos.subcategoryId !== undefined ? campos.subcategoryId : items[index].subcategoryId,
       updatedAt: new Date().toISOString(),
     };
 

@@ -8,6 +8,7 @@ interface Plato {
   descripcion: string;
   precio: number;
   categoriaId: string | null;
+  subcategoriaId: string | null;
   imagen: string;
   disponible: boolean;
   creadoEn: string;
@@ -39,7 +40,7 @@ export const getById = async (req: Request, res: Response): Promise<void> => {
 
 export const create = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { nombre, descripcion, precio, categoriaId, imagen, disponible } = req.body as Partial<Plato>;
+    const { nombre, descripcion, precio, categoriaId, subcategoriaId, imagen, disponible } = req.body as Partial<Plato>;
 
     if (!nombre || precio === undefined) {
       res.status(400).json({ error: 'nombre y precio son obligatorios' });
@@ -51,6 +52,7 @@ export const create = async (req: Request, res: Response): Promise<void> => {
       descripcion: descripcion ?? '',
       precio: Number(precio),
       categoriaId: categoriaId ?? null,
+      subcategoriaId: subcategoriaId ?? null,
       imagen: imagen ?? '',
       disponible: disponible !== undefined ? Boolean(disponible) : true,
       creadoEn: new Date().toISOString(),

@@ -30,7 +30,7 @@ const getById = async (req, res) => {
 exports.getById = getById;
 const create = async (req, res) => {
     try {
-        const { nombre, descripcion, orden } = req.body;
+        const { nombre, descripcion, orden, subcategorias } = req.body;
         if (!nombre) {
             res.status(400).json({ error: 'nombre es obligatorio' });
             return;
@@ -39,6 +39,7 @@ const create = async (req, res) => {
             nombre,
             descripcion: descripcion ?? '',
             orden: orden !== undefined ? Number(orden) : 0,
+            subcategorias: Array.isArray(subcategorias) ? subcategorias : [],
             creadoEn: new Date().toISOString(),
         };
         const docRef = await firebase_1.db.collection(COLLECTION).add(nuevaCategoria);

@@ -20,6 +20,7 @@ function normalizeItem(raw) {
         description: (raw.description ?? raw.descripcion) ?? '',
         price: Number(raw.price ?? raw.precio ?? 0),
         categoryId: (raw.categoryId ?? raw.categoriaId ?? raw.category ?? null),
+        subcategoryId: (raw.subcategoryId ?? null),
         images: Array.isArray(raw.images)
             ? raw.images
             : raw.imagen
@@ -58,9 +59,10 @@ function defaultTheme() {
     };
 }
 function defaultCategories(type) {
-    if (type === 'products')
-        return ['General', 'Destacados', 'Novedades', 'Ofertas'];
-    return ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
+    const names = type === 'products'
+        ? ['General', 'Destacados', 'Novedades', 'Ofertas']
+        : ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
+    return names.map(name => ({ id: (0, uuid_1.v4)(), name, subcategories: [] }));
 }
 // ─── Controllers ───────────────────────────────────────────────────────────
 async function listCatalogs(req, res) {
@@ -215,7 +217,7 @@ async function addItem(req, res) {
             res.status(404).json({ error: 'Catalog not found' });
             return;
         }
-        const { name, description, price, categoryId, images, available, sizes, brand } = req.body;
+        const { name, description, price, categoryId, subcategoryId, images, available, sizes, brand } = req.body;
         if (!name || price === undefined) {
             res.status(400).json({ error: 'name and price are required' });
             return;
@@ -234,6 +236,7 @@ async function addItem(req, res) {
             description: description ?? '',
             price: Number(price),
             categoryId: categoryId ?? null,
+            subcategoryId: subcategoryId ?? null,
             images: images ?? [],
             available: available !== undefined ? Boolean(available) : true,
             sizes: sizes ?? [],
@@ -289,6 +292,7 @@ async function updateItem(req, res) {
             sizes: campos.sizes !== undefined ? campos.sizes : items[index].sizes,
             images: campos.images !== undefined ? campos.images : items[index].images,
             brand: campos.brand !== undefined ? campos.brand : items[index].brand,
+            subcategoryId: campos.subcategoryId !== undefined ? campos.subcategoryId : items[index].subcategoryId,
             updatedAt: new Date().toISOString(),
         };
         await docRef.update({ items, updatedAt: new Date().toISOString() });

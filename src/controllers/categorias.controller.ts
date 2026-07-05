@@ -3,10 +3,16 @@ import { db } from '../config/firebase';
 
 const COLLECTION = 'categorias';
 
+interface Subcategoria {
+  id: string;
+  nombre: string;
+}
+
 interface Categoria {
   nombre: string;
   descripcion: string;
   orden: number;
+  subcategorias: Subcategoria[];
   creadoEn: string;
   actualizadoEn?: string;
 }
@@ -36,7 +42,7 @@ export const getById = async (req: Request, res: Response): Promise<void> => {
 
 export const create = async (req: Request, res: Response): Promise<void> => {
   try {
-    const { nombre, descripcion, orden } = req.body as Partial<Categoria>;
+    const { nombre, descripcion, orden, subcategorias } = req.body as Partial<Categoria>;
 
     if (!nombre) {
       res.status(400).json({ error: 'nombre es obligatorio' });
@@ -47,6 +53,7 @@ export const create = async (req: Request, res: Response): Promise<void> => {
       nombre,
       descripcion: descripcion ?? '',
       orden: orden !== undefined ? Number(orden) : 0,
+      subcategorias: Array.isArray(subcategorias) ? subcategorias : [],
       creadoEn: new Date().toISOString(),
     };
 

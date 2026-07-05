@@ -30,7 +30,7 @@ const getById = async (req, res) => {
 exports.getById = getById;
 const create = async (req, res) => {
     try {
-        const { nombre, descripcion, precio, categoriaId, imagen, disponible } = req.body;
+        const { nombre, descripcion, precio, categoriaId, subcategoriaId, imagen, disponible } = req.body;
         if (!nombre || precio === undefined) {
             res.status(400).json({ error: 'nombre y precio son obligatorios' });
             return;
@@ -40,6 +40,7 @@ const create = async (req, res) => {
             descripcion: descripcion ?? '',
             precio: Number(precio),
             categoriaId: categoriaId ?? null,
+            subcategoriaId: subcategoriaId ?? null,
             imagen: imagen ?? '',
             disponible: disponible !== undefined ? Boolean(disponible) : true,
             creadoEn: new Date().toISOString(),
