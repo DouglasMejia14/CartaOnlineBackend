@@ -10,6 +10,7 @@ exports.addItem = addItem;
 exports.updateItem = updateItem;
 exports.removeItem = removeItem;
 const uuid_1 = require("uuid");
+const firestore_1 = require("firebase-admin/firestore");
 const firebase_1 = require("../config/firebase");
 const COLLECTION = 'catalogs';
 function normalizeItem(raw) {
@@ -36,6 +37,45 @@ function normalizeItem(raw) {
         createdAt: (raw.createdAt ?? raw.creadoEn) ?? new Date().toISOString(),
         ...(updatedAt !== undefined ? { updatedAt } : {}),
     };
+}
+const GOOGLE_MAPS_ALIASES = ['google_maps', 'ubicacion', 'locationUrl', 'mapsUrl'];
+function isValidGoogleMapsUrl(value) {
+    try {
+        const parsed = new URL(value);
+        const host = parsed.hostname.toLowerCase();
+        return (host === 'maps.google.com' ||
+            host.endsWith('.google.com') ||
+            host === 'maps.app.goo.gl' ||
+            host === 'goo.gl');
+    }
+    catch {
+        return false;
+    }
+}
+function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+}
+function resolveGoogleMapsFromPayload(payload) {
+    if (hasOwn(payload, 'googleMaps')) {
+        return { found: true, value: payload.googleMaps ?? null };
+    }
+    for (const alias of GOOGLE_MAPS_ALIASES) {
+        if (hasOwn(payload, alias)) {
+            return { found: true, value: payload[alias] ?? null };
+        }
+    }
+    return { found: false, value: null };
+}
+function normalizeCatalogResponse(raw) {
+    const normalized = { ...raw };
+    const resolved = resolveGoogleMapsFromPayload(normalized);
+    if (resolved.found) {
+        normalized.googleMaps = resolved.value;
+    }
+    for (const alias of GOOGLE_MAPS_ALIASES) {
+        delete normalized[alias];
+    }
+    return normalized;
 }
 // ─── Helpers ───────────────────────────────────────────────────────────────
 function generateSlug(title, id) {
@@ -69,7 +109,7 @@ async function listCatalogs(req, res) {
     try {
         const { uid } = req.user;
         const snapshot = await firebase_1.db.collection(COLLECTION).where('userId', '==', uid).get();
-        const catalogs = snapshot.docs.map(doc => doc.data());
+        const catalogs = snapshot.docs.map(doc => normalizeCatalogResponse(doc.data()));
         res.json(catalogs);
     }
     catch (err) {
@@ -98,6 +138,7 @@ async function createCatalog(req, res) {
             type,
             title,
             description: '',
+            googleMaps: null,
             logo: null,
             theme: defaultTheme(),
             items: [],
@@ -125,7 +166,7 @@ async function getCatalogById(req, res) {
         if (Array.isArray(data.items)) {
             data.items = data.items.map(normalizeItem);
         }
-        res.json(data);
+        res.json(normalizeCatalogResponse(data));
     }
     catch (err) {
         console.error('getCatalogById error:', err);
@@ -144,7 +185,7 @@ async function getCatalogBySlug(req, res) {
         if (Array.isArray(data.items)) {
             data.items = data.items.map(normalizeItem);
         }
-        res.json(data);
+        res.json(normalizeCatalogResponse(data));
     }
     catch (err) {
         console.error('getCatalogBySlug error:', err);
@@ -161,8 +202,10 @@ async function updateCatalog(req, res) {
             return;
         }
         // Only allow updating safe fields — never id, slug, type, createdAt
-        const { title, description, theme, items, categories, logo, instagram, facebook, tiktok, updatedAt } = req.body;
+        const body = req.body;
+        const { title, description, theme, items, categories, logo, instagram, facebook, tiktok, updatedAt } = body;
         const updates = {};
+        const googleMapsResolved = resolveGoogleMapsFromPayload(body);
         if (title !== undefined)
             updates.title = title;
         if (description !== undefined)
@@ -181,10 +224,25 @@ async function updateCatalog(req, res) {
             updates.facebook = facebook;
         if (tiktok !== undefined)
             updates.tiktok = tiktok;
+        if (googleMapsResolved.found) {
+            const mapsValue = googleMapsResolved.value;
+            if (mapsValue !== null && typeof mapsValue !== 'string') {
+                res.status(400).json({ error: 'googleMaps must be a string, null, or a Google Maps URL alias' });
+                return;
+            }
+            if (typeof mapsValue === 'string' && !isValidGoogleMapsUrl(mapsValue)) {
+                res.status(400).json({ error: 'googleMaps must be a valid Google Maps URL' });
+                return;
+            }
+            updates.googleMaps = mapsValue;
+            for (const alias of GOOGLE_MAPS_ALIASES) {
+                updates[alias] = firestore_1.FieldValue.delete();
+            }
+        }
         updates.updatedAt = updatedAt ?? new Date().toISOString();
         await docRef.update(updates);
         const updated = await docRef.get();
-        res.json(updated.data());
+        res.json(normalizeCatalogResponse(updated.data()));
     }
     catch (err) {
         console.error('updateCatalog error:', err);

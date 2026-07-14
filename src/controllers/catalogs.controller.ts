@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../config/firebase';
 import { JwtPayload } from '../middleware/auth';
 
@@ -59,6 +60,56 @@ function normalizeItem(raw: Record<string, unknown>): Item {
   };
 }
 
+  const GOOGLE_MAPS_ALIASES = ['google_maps', 'ubicacion', 'locationUrl', 'mapsUrl'] as const;
+
+  function isValidGoogleMapsUrl(value: string): boolean {
+    try {
+      const parsed = new URL(value);
+      const host = parsed.hostname.toLowerCase();
+      return (
+        host === 'maps.google.com' ||
+        host.endsWith('.google.com') ||
+        host === 'maps.app.goo.gl' ||
+        host === 'goo.gl'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
+
+  function resolveGoogleMapsFromPayload(payload: Record<string, unknown>): { found: boolean; value: string | null } {
+    if (hasOwn(payload, 'googleMaps')) {
+      return { found: true, value: (payload.googleMaps as string | null) ?? null };
+    }
+
+    for (const alias of GOOGLE_MAPS_ALIASES) {
+      if (hasOwn(payload, alias)) {
+        return { found: true, value: (payload[alias] as string | null) ?? null };
+      }
+    }
+
+    return { found: false, value: null };
+  }
+
+  function normalizeCatalogResponse(raw: Record<string, unknown>): Record<string, unknown> {
+    const normalized = { ...raw };
+    const resolved = resolveGoogleMapsFromPayload(normalized);
+
+    if (resolved.found) {
+      normalized.googleMaps = resolved.value;
+    }
+
+    for (const alias of GOOGLE_MAPS_ALIASES) {
+      delete normalized[alias];
+    }
+
+    return normalized;
+  }
+
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
 function generateSlug(title: string, id: string): string {
@@ -96,7 +147,7 @@ export async function listCatalogs(req: Request, res: Response): Promise<void> {
   try {
     const { uid } = (req as AuthRequest).user;
     const snapshot = await db.collection(COLLECTION).where('userId', '==', uid).get();
-    const catalogs = snapshot.docs.map(doc => doc.data());
+    const catalogs = snapshot.docs.map(doc => normalizeCatalogResponse(doc.data() as Record<string, unknown>));
     res.json(catalogs);
   } catch (err) {
     console.error('listCatalogs error:', err);
@@ -129,6 +180,7 @@ export async function createCatalog(req: Request, res: Response): Promise<void> 
       type,
       title,
       description: '',
+      googleMaps: null,
       logo: null,
       theme: defaultTheme(),
       items: [],
@@ -158,7 +210,7 @@ export async function getCatalogById(req: Request, res: Response): Promise<void>
     if (Array.isArray(data.items)) {
       data.items = (data.items as Record<string, unknown>[]).map(normalizeItem);
     }
-    res.json(data);
+    res.json(normalizeCatalogResponse(data));
   } catch (err) {
     console.error('getCatalogById error:', err);
     res.status(500).json({ error: 'Error al obtener catálogo' });
@@ -178,7 +230,7 @@ export async function getCatalogBySlug(req: Request, res: Response): Promise<voi
     if (Array.isArray(data.items)) {
       data.items = (data.items as Record<string, unknown>[]).map(normalizeItem);
     }
-    res.json(data);
+    res.json(normalizeCatalogResponse(data));
   } catch (err) {
     console.error('getCatalogBySlug error:', err);
     res.status(500).json({ error: 'Error al obtener catálogo' });
@@ -197,8 +249,10 @@ export async function updateCatalog(req: Request, res: Response): Promise<void> 
     }
 
     // Only allow updating safe fields — never id, slug, type, createdAt
-    const { title, description, theme, items, categories, logo, instagram, facebook, tiktok, updatedAt } = req.body as Record<string, unknown>;
+    const body = req.body as Record<string, unknown>;
+    const { title, description, theme, items, categories, logo, instagram, facebook, tiktok, updatedAt } = body;
     const updates: Record<string, unknown> = {};
+    const googleMapsResolved = resolveGoogleMapsFromPayload(body);
 
     if (title !== undefined) updates.title = title;
     if (description !== undefined) updates.description = description;
@@ -209,11 +263,29 @@ export async function updateCatalog(req: Request, res: Response): Promise<void> 
     if (instagram !== undefined) updates.instagram = instagram;
     if (facebook !== undefined) updates.facebook = facebook;
     if (tiktok !== undefined) updates.tiktok = tiktok;
+    if (googleMapsResolved.found) {
+      const mapsValue = googleMapsResolved.value;
+
+      if (mapsValue !== null && typeof mapsValue !== 'string') {
+        res.status(400).json({ error: 'googleMaps must be a string, null, or a Google Maps URL alias' });
+        return;
+      }
+
+      if (typeof mapsValue === 'string' && !isValidGoogleMapsUrl(mapsValue)) {
+        res.status(400).json({ error: 'googleMaps must be a valid Google Maps URL' });
+        return;
+      }
+
+      updates.googleMaps = mapsValue;
+      for (const alias of GOOGLE_MAPS_ALIASES) {
+        updates[alias] = FieldValue.delete();
+      }
+    }
     updates.updatedAt = updatedAt ?? new Date().toISOString();
 
     await docRef.update(updates);
     const updated = await docRef.get();
-    res.json(updated.data());
+    res.json(normalizeCatalogResponse(updated.data() as Record<string, unknown>));
   } catch (err) {
     console.error('updateCatalog error:', err);
     res.status(500).json({ error: 'Error al actualizar catálogo' });
