@@ -3,6 +3,7 @@ import {
   listCatalogs,
   createCatalog,
   getCatalogBySlug,
+  incrementCatalogVisitBySlug,
   getCatalogById,
   updateCatalog,
   deleteCatalog,
@@ -18,6 +19,7 @@ const router = Router();
 router.get('/', verifyToken, listCatalogs);
 router.post('/', verifyToken, createCatalog);
 router.get('/slug/:slug', getCatalogBySlug); // pública — sin token (acceso por QR / URL compartida)
+router.post('/slug/:slug/visit', incrementCatalogVisitBySlug); // pública — sin token (contador de visitas)
 router.get('/:id', verifyToken, getCatalogById);
 router.put('/:id', verifyToken, updateCatalog);
 router.delete('/:id', verifyToken, deleteCatalog);

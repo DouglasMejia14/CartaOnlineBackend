@@ -4,15 +4,19 @@ exports.listCatalogs = listCatalogs;
 exports.createCatalog = createCatalog;
 exports.getCatalogById = getCatalogById;
 exports.getCatalogBySlug = getCatalogBySlug;
+exports.incrementCatalogVisitBySlug = incrementCatalogVisitBySlug;
 exports.updateCatalog = updateCatalog;
 exports.deleteCatalog = deleteCatalog;
 exports.addItem = addItem;
 exports.updateItem = updateItem;
 exports.removeItem = removeItem;
 const uuid_1 = require("uuid");
+const crypto_1 = require("crypto");
 const firestore_1 = require("firebase-admin/firestore");
 const firebase_1 = require("../config/firebase");
 const COLLECTION = 'catalogs';
+const VISITS_THROTTLE_COLLECTION = 'catalog_visit_throttle';
+const VISIT_THROTTLE_SECONDS = 60;
 function normalizeItem(raw) {
     const updatedAt = (raw.updatedAt ?? raw.actualizadoEn);
     return {
@@ -37,6 +41,22 @@ function normalizeItem(raw) {
         createdAt: (raw.createdAt ?? raw.creadoEn) ?? new Date().toISOString(),
         ...(updatedAt !== undefined ? { updatedAt } : {}),
     };
+}
+const VISITS_ALIASES = ['visitCount', 'visit_count', 'views'];
+function toVisitNumber(value) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
+}
+function resolveVisitsFromPayload(payload) {
+    if (Object.prototype.hasOwnProperty.call(payload, 'visits')) {
+        return toVisitNumber(payload.visits);
+    }
+    for (const alias of VISITS_ALIASES) {
+        if (Object.prototype.hasOwnProperty.call(payload, alias)) {
+            return toVisitNumber(payload[alias]);
+        }
+    }
+    return 0;
 }
 const GOOGLE_MAPS_ALIASES = ['google_maps', 'ubicacion', 'locationUrl', 'mapsUrl'];
 function isValidGoogleMapsUrl(value) {
@@ -69,10 +89,14 @@ function resolveGoogleMapsFromPayload(payload) {
 function normalizeCatalogResponse(raw) {
     const normalized = { ...raw };
     const resolved = resolveGoogleMapsFromPayload(normalized);
+    normalized.visits = resolveVisitsFromPayload(normalized);
     if (resolved.found) {
         normalized.googleMaps = resolved.value;
     }
     for (const alias of GOOGLE_MAPS_ALIASES) {
+        delete normalized[alias];
+    }
+    for (const alias of VISITS_ALIASES) {
         delete normalized[alias];
     }
     return normalized;
@@ -103,6 +127,25 @@ function defaultCategories(type) {
         ? ['General', 'Destacados', 'Novedades', 'Ofertas']
         : ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
     return names.map(name => ({ id: (0, uuid_1.v4)(), name, subcategories: [] }));
+}
+function getClientIp(req) {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+        return forwarded.split(',')[0].trim();
+    }
+    if (Array.isArray(forwarded) && forwarded.length > 0 && forwarded[0]) {
+        return forwarded[0].split(',')[0].trim();
+    }
+    return req.ip || 'unknown';
+}
+function getUserAgent(req) {
+    const userAgent = req.headers['user-agent'];
+    return typeof userAgent === 'string' && userAgent.trim() ? userAgent.trim() : 'unknown';
+}
+function visitorHashForSlug(slug, req) {
+    const ip = getClientIp(req);
+    const userAgent = getUserAgent(req);
+    return (0, crypto_1.createHash)('sha256').update(`${slug}|${ip}|${userAgent}`).digest('hex');
 }
 // ─── Controllers ───────────────────────────────────────────────────────────
 async function listCatalogs(req, res) {
@@ -143,6 +186,7 @@ async function createCatalog(req, res) {
             theme: defaultTheme(),
             items: [],
             categories: defaultCategories(type),
+            visits: 0,
             createdAt: now,
             updatedAt: now,
         };
@@ -190,6 +234,75 @@ async function getCatalogBySlug(req, res) {
     catch (err) {
         console.error('getCatalogBySlug error:', err);
         res.status(500).json({ error: 'Error al obtener catálogo' });
+    }
+}
+async function incrementCatalogVisitBySlug(req, res) {
+    try {
+        const { slug } = req.params;
+        const snapshot = await firebase_1.db.collection(COLLECTION).where('slug', '==', slug).limit(1).get();
+        if (snapshot.empty) {
+            res.status(404).json({ error: 'Catalog not found' });
+            return;
+        }
+        const catalogDoc = snapshot.docs[0];
+        const visitorHash = visitorHashForSlug(slug, req);
+        const throttleRef = firebase_1.db.collection(VISITS_THROTTLE_COLLECTION).doc(`${slug}_${visitorHash}`);
+        const nowMs = Date.now();
+        const throttleWindowMs = VISIT_THROTTLE_SECONDS * 1000;
+        const nextVisits = await firebase_1.db.runTransaction(async (transaction) => {
+            const current = await transaction.get(catalogDoc.ref);
+            const currentData = current.data();
+            const currentVisits = resolveVisitsFromPayload(currentData);
+            const throttleDoc = await transaction.get(throttleRef);
+            const throttleData = (throttleDoc.data() ?? {});
+            const lastVisitAt = typeof throttleData.lastVisitAt === 'string'
+                ? Date.parse(throttleData.lastVisitAt)
+                : Number.NaN;
+            if (Number.isFinite(lastVisitAt)) {
+                const elapsed = nowMs - lastVisitAt;
+                if (elapsed < throttleWindowMs) {
+                    const retryAfterSeconds = Math.max(1, Math.ceil((throttleWindowMs - elapsed) / 1000));
+                    return {
+                        incremented: false,
+                        visits: currentVisits,
+                        retryAfterSeconds,
+                    };
+                }
+            }
+            const visits = currentVisits + 1;
+            const nowIso = new Date(nowMs).toISOString();
+            transaction.update(catalogDoc.ref, {
+                visits,
+                updatedAt: nowIso,
+                visitCount: firestore_1.FieldValue.delete(),
+                visit_count: firestore_1.FieldValue.delete(),
+                views: firestore_1.FieldValue.delete(),
+            });
+            transaction.set(throttleRef, {
+                slug,
+                visitorHash,
+                lastVisitAt: nowIso,
+            });
+            return {
+                incremented: true,
+                visits,
+                retryAfterSeconds: 0,
+            };
+        });
+        if (!nextVisits.incremented) {
+            res.json({
+                ok: true,
+                visits: nextVisits.visits,
+                throttled: true,
+                retryAfterSeconds: nextVisits.retryAfterSeconds,
+            });
+            return;
+        }
+        res.json({ ok: true, visits: nextVisits.visits });
+    }
+    catch (err) {
+        console.error('incrementCatalogVisitBySlug error:', err);
+        res.status(500).json({ error: 'Error al registrar visita' });
     }
 }
 async function updateCatalog(req, res) {

@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
+import { createHash } from 'crypto';
 import { FieldValue } from 'firebase-admin/firestore';
 import { db } from '../config/firebase';
 import { JwtPayload } from '../middleware/auth';
@@ -7,6 +8,8 @@ import { JwtPayload } from '../middleware/auth';
 type AuthRequest = Request & { user: JwtPayload };
 
 const COLLECTION = 'catalogs';
+const VISITS_THROTTLE_COLLECTION = 'catalog_visit_throttle';
+const VISIT_THROTTLE_SECONDS = 60;
 
 interface Subcategory {
   id: string;
@@ -60,6 +63,27 @@ function normalizeItem(raw: Record<string, unknown>): Item {
   };
 }
 
+const VISITS_ALIASES = ['visitCount', 'visit_count', 'views'] as const;
+
+function toVisitNumber(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
+}
+
+function resolveVisitsFromPayload(payload: Record<string, unknown>): number {
+  if (Object.prototype.hasOwnProperty.call(payload, 'visits')) {
+    return toVisitNumber(payload.visits);
+  }
+
+  for (const alias of VISITS_ALIASES) {
+    if (Object.prototype.hasOwnProperty.call(payload, alias)) {
+      return toVisitNumber(payload[alias]);
+    }
+  }
+
+  return 0;
+}
+
   const GOOGLE_MAPS_ALIASES = ['google_maps', 'ubicacion', 'locationUrl', 'mapsUrl'] as const;
 
   function isValidGoogleMapsUrl(value: string): boolean {
@@ -98,12 +122,17 @@ function normalizeItem(raw: Record<string, unknown>): Item {
   function normalizeCatalogResponse(raw: Record<string, unknown>): Record<string, unknown> {
     const normalized = { ...raw };
     const resolved = resolveGoogleMapsFromPayload(normalized);
+    normalized.visits = resolveVisitsFromPayload(normalized);
 
     if (resolved.found) {
       normalized.googleMaps = resolved.value;
     }
 
     for (const alias of GOOGLE_MAPS_ALIASES) {
+      delete normalized[alias];
+    }
+
+    for (const alias of VISITS_ALIASES) {
       delete normalized[alias];
     }
 
@@ -139,6 +168,30 @@ function defaultCategories(type: string): Category[] {
     ? ['General', 'Destacados', 'Novedades', 'Ofertas']
     : ['Entradas', 'Platos principales', 'Postres', 'Bebidas'];
   return names.map(name => ({ id: uuidv4(), name, subcategories: [] }));
+}
+
+function getClientIp(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+
+  if (Array.isArray(forwarded) && forwarded.length > 0 && forwarded[0]) {
+    return forwarded[0].split(',')[0].trim();
+  }
+
+  return req.ip || 'unknown';
+}
+
+function getUserAgent(req: Request): string {
+  const userAgent = req.headers['user-agent'];
+  return typeof userAgent === 'string' && userAgent.trim() ? userAgent.trim() : 'unknown';
+}
+
+function visitorHashForSlug(slug: string, req: Request): string {
+  const ip = getClientIp(req);
+  const userAgent = getUserAgent(req);
+  return createHash('sha256').update(`${slug}|${ip}|${userAgent}`).digest('hex');
 }
 
 // ─── Controllers ───────────────────────────────────────────────────────────
@@ -185,6 +238,7 @@ export async function createCatalog(req: Request, res: Response): Promise<void> 
       theme: defaultTheme(),
       items: [],
       categories: defaultCategories(type),
+      visits: 0,
       createdAt: now,
       updatedAt: now,
     };
@@ -234,6 +288,85 @@ export async function getCatalogBySlug(req: Request, res: Response): Promise<voi
   } catch (err) {
     console.error('getCatalogBySlug error:', err);
     res.status(500).json({ error: 'Error al obtener catálogo' });
+  }
+}
+
+export async function incrementCatalogVisitBySlug(req: Request, res: Response): Promise<void> {
+  try {
+    const { slug } = req.params;
+    const snapshot = await db.collection(COLLECTION).where('slug', '==', slug).limit(1).get();
+
+    if (snapshot.empty) {
+      res.status(404).json({ error: 'Catalog not found' });
+      return;
+    }
+
+    const catalogDoc = snapshot.docs[0];
+    const visitorHash = visitorHashForSlug(slug, req);
+    const throttleRef = db.collection(VISITS_THROTTLE_COLLECTION).doc(`${slug}_${visitorHash}`);
+    const nowMs = Date.now();
+    const throttleWindowMs = VISIT_THROTTLE_SECONDS * 1000;
+
+    const nextVisits = await db.runTransaction(async (transaction) => {
+      const current = await transaction.get(catalogDoc.ref);
+      const currentData = current.data() as Record<string, unknown>;
+      const currentVisits = resolveVisitsFromPayload(currentData);
+      const throttleDoc = await transaction.get(throttleRef);
+      const throttleData = (throttleDoc.data() ?? {}) as Record<string, unknown>;
+      const lastVisitAt = typeof throttleData.lastVisitAt === 'string'
+        ? Date.parse(throttleData.lastVisitAt)
+        : Number.NaN;
+
+      if (Number.isFinite(lastVisitAt)) {
+        const elapsed = nowMs - lastVisitAt;
+        if (elapsed < throttleWindowMs) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((throttleWindowMs - elapsed) / 1000));
+          return {
+            incremented: false,
+            visits: currentVisits,
+            retryAfterSeconds,
+          };
+        }
+      }
+
+      const visits = currentVisits + 1;
+      const nowIso = new Date(nowMs).toISOString();
+
+      transaction.update(catalogDoc.ref, {
+        visits,
+        updatedAt: nowIso,
+        visitCount: FieldValue.delete(),
+        visit_count: FieldValue.delete(),
+        views: FieldValue.delete(),
+      });
+
+      transaction.set(throttleRef, {
+        slug,
+        visitorHash,
+        lastVisitAt: nowIso,
+      });
+
+      return {
+        incremented: true,
+        visits,
+        retryAfterSeconds: 0,
+      };
+    });
+
+    if (!nextVisits.incremented) {
+      res.json({
+        ok: true,
+        visits: nextVisits.visits,
+        throttled: true,
+        retryAfterSeconds: nextVisits.retryAfterSeconds,
+      });
+      return;
+    }
+
+    res.json({ ok: true, visits: nextVisits.visits });
+  } catch (err) {
+    console.error('incrementCatalogVisitBySlug error:', err);
+    res.status(500).json({ error: 'Error al registrar visita' });
   }
 }
 
